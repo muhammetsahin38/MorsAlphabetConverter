@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mors + QSB (Fading) + Static</title>
+<style>
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;max-width:980px;margin:0 auto;padding:20px}
+  textarea{width:100%;height:110px;padding:10px;border-radius:12px;border:1px solid #ccc}
+  .row{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+  .card{border:1px solid #e3e3e3;border-radius:14px;padding:14px;margin:14px 0}
+  label{font-weight:700;display:block;margin:8px 0 4px}
+  input[type="range"]{width:260px}
+  button{padding:10px 14px;border-radius:12px;border:1px solid #ccc;background:#fff;cursor:pointer}
+  button.primary{background:#111;color:#fff;border-color:#111}
+  .morse{background:#f6f6f6;border:1px solid #eee;border-radius:12px;padding:12px;white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .hint{color:#666;font-size:13px}
+  .ledWrap{display:flex;gap:10px;align-items:center}
+  .led{width:14px;height:14px;border-radius:50%;background:#222;box-shadow:0 0 0 rgba(0,0,0,0);transition:all .05s}
+  .led.on{background:#00ff66;box-shadow:0 0 14px rgba(0,255,102,.8)}
+</style>
+</head>
+<body>
+
+<h2>📡 Mors Çevirici + QSB (Fading) + Static</h2>
+
+<textarea id="text" placeholder="Metni yaz...">CQ CQ DE TA1XXX TEST</textarea>
+
+<div class="card">
+  <div class="row">
+    <div>
+      <label>WPM (Hız)</label>
+      <input id="wpm" type="range" min="5" max="40" value="18" />
+      <div class="hint"><span id="wpmV">18</span> WPM</div>
+    </div>
+
+    <div>
+      <label>Frekans (Hz)</label>
+      <input id="freq" type="range" min="400" max="1200" value="700" />
+      <div class="hint"><span id="freqV">700</span> Hz</div>
+    </div>
+
+    <div>
+      <label>Ses Seviyesi</label>
+      <input id="vol" type="range" min="0" max="1" step="0.01" value="0.45" />
+      <div class="hint"><span id="volV">0.45</span></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div>
+      <label>QSB Derinlik (Fading)</label>
+      <input id="qsbDepth" type="range" min="0" max="0.95" step="0.01" value="0.55" />
+      <div class="hint">0 = kapalı, 0.55 = “HF gibi”, 0.8+ = sert fading</div>
+    </div>
+
+    <div>
+      <label>QSB Hızı (sn / cycle)</label>
+      <input id="qsbPeriod" type="range" min="1" max="18" step="0.5" value="6" />
+      <div class="hint"><span id="qsbPeriodV">6</span> sn</div>
+    </div>
+
+    <div>
+      <label>Static / Hiss</label>
+      <input id="noise" type="range" min="0" max="0.5" step="0.01" value="0.12" />
+      <div class="hint"><span id="noiseV">0.12</span></div>
+    </div>
+
+    <div>
+      <label>Noise Rengi</label>
+      <select id="noiseColor">
+        <option value="bandpass" selected>Band-pass (HF hissi)</option>
+        <option value="lowpass">Low-pass (rüzgar gibi)</option>
+        <option value="highpass">High-pass (tiz)</option>
+      </select>
+    </div>
+
+    <div class="ledWrap">
+      <div class="led" id="led"></div>
+      <label style="margin:0; font-weight:600;">
+        <input type="checkbox" id="blink" checked /> LED Blink
+      </label>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top:10px">
+    <button class="primary" id="btnConvert">Mors'a Çevir</button>
+    <button class="primary" id="btnPlay">Mors Çal</button>
+    <button id="btnStop">Stop</button>
+  </div>
+
+  <div class="hint" style="margin-top:8px">
+    İpucu: QSB Derinlik 0.5–0.7, Period 4–10 sn arası “gerçekçi” olur. Noise 0.08–0.18 genelde yeterli.
+  </div>
+</div>
+
+<div class="card">
+  <label>Çıktı (Mors)</label>
+  <div class="morse" id="morseOut"></div>
+</div>
+
+<script>
+(() => {
+  const morseMap = {
+    'A':'.-','B':'-...','C':'-.-.','D':'-..','E':'.','F':'..-.','G':'--.','H':'....','I':'..','J':'.---',
+    'K':'-.-','L':'.-..','M':'--','N':'-.','O':'---','P':'.--.','Q':'--.-','R':'.-.','S':'...','T':'-',
+    'U':'..-','V':'...-','W':'.--','X':'-..-','Y':'-.--','Z':'--..',
+    '0':'-----','1':'.----','2':'..---','3':'...--','4':'....-','5':'.....','6':'-....','7':'--...','8':'---..','9':'----.',
+    '.':'.-.-.-', ',':'--..--', '?':'..--..', '/':'-..-.', '=':'-...-', '+':'.-.-.', '-':'-....-', ':':'---...', ';':'-.-.-.',
+    ' ':'/' // kelime arası
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    text: $("text"),
+    wpm: $("wpm"), wpmV: $("wpmV"),
+    freq: $("freq"), freqV: $("freqV"),
+    vol: $("vol"), volV: $("volV"),
+    qsbDepth: $("qsbDepth"),
+    qsbPeriod: $("qsbPeriod"), qsbPeriodV: $("qsbPeriodV"),
+    noise: $("noise"), noiseV: $("noiseV"),
+    noiseColor: $("noiseColor"),
+    morseOut: $("morseOut"),
+    btnConvert: $("btnConvert"),
+    btnPlay: $("btnPlay"),
+    btnStop: $("btnStop"),
+    led: $("led"),
+    blink: $("blink")
+  };
+
+  function bindSlider(slider, label, fmt = v => v) {
+    const update = () => label.textContent = fmt(slider.value);
+    slider.addEventListener("input", update);
+    update();
+  }
+
+  bindSlider(els.wpm, els.wpmV);
+  bindSlider(els.freq, els.freqV);
+  bindSlider(els.vol, els.volV, v => Number(v).toFixed(2));
+  bindSlider(els.qsbPeriod, els.qsbPeriodV);
+  bindSlider(els.noise, els.noiseV, v => Number(v).toFixed(2));
+
+  let currentMorse = "";
+
+  function toMorse(text) {
+    return text.toUpperCase()
+      .split("")
+      .map(ch => morseMap[ch] ?? "")   // bilinmeyen char -> boş
+      .filter(x => x !== "")
+      .join(" ");
+  }
+
+  function convert() {
+    currentMorse = toMorse(els.text.value.trim());
+    els.morseOut.textContent = currentMorse || "(boş)";
+  }
+
+  els.btnConvert.addEventListener("click", convert);
+
+  // ----------------------------
+  // Audio engine
+  // ----------------------------
+  let ctx = null;
+  let master = null;
+  let toneOsc = null;
+  let toneGain = null;
+  let noiseNode = null;
+  let noiseGain = null;
+  let noiseFilter = null;
+  let qsbTimer = null;
+  let isPlaying = false;
+
+  function ensureCtx() {
+    if (!ctx || ctx.state === "closed") {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    return ctx;
+  }
+
+  function ledOn(on) {
+    if (!els.blink.checked) return;
+    els.led.classList.toggle("on", !!on);
+  }
+
+  function startEngine() {
+    const c = ensureCtx();
+
+    master = c.createGain();
+    master.gain.value = 1.0;
+    master.connect(c.destination);
+
+    // Tone
+    toneOsc = c.createOscillator();
+    toneOsc.type = "sine";
+    toneOsc.frequency.value = Number(els.freq.value);
+
+    toneGain = c.createGain();
+    toneGain.gain.value = 0.00001; // başlangıç sessiz
+
+    toneOsc.connect(toneGain);
+    toneGain.connect(master);
+
+    toneOsc.start();
+
+    // Noise (static)
+    createNoise();
+    applyNoiseFilter();
+
+    // QSB: gain modülasyonu (yavaş fading)
+    startQsbModulation();
+  }
+
+  function createNoise() {
+    const c = ensureCtx();
+
+    // White noise buffer
+    const seconds = 2.0;
+    const sr = c.sampleRate;
+    const buffer = c.createBuffer(1, Math.floor(sr * seconds), sr);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1);
+    }
+
+    noiseNode = c.createBufferSource();
+    noiseNode.buffer = buffer;
+    noiseNode.loop = true;
+
+    noiseFilter = c.createBiquadFilter();
+    noiseFilter.type = "bandpass";
+    noiseFilter.frequency.value = 900;
+    noiseFilter.Q.value = 0.7;
+
+    noiseGain = c.createGain();
+    noiseGain.gain.value = Number(els.noise.value);
+
+    noiseNode.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(master);
+
+    noiseNode.start();
+  }
+
+  function applyNoiseFilter() {
+    if (!noiseFilter) return;
+
+    const mode = els.noiseColor.value;
+    if (mode === "bandpass") {
+      noiseFilter.type = "bandpass";
+      noiseFilter.frequency.value = 900;
+      noiseFilter.Q.value = 0.7;
+    } else if (mode === "lowpass") {
+      noiseFilter.type = "lowpass";
+      noiseFilter.frequency.value = 900;
+      noiseFilter.Q.value = 0.5;
+    } else {
+      noiseFilter.type = "highpass";
+      noiseFilter.frequency.value = 1200;
+      noiseFilter.Q.value = 0.6;
+    }
+  }
+
+  els.noise.addEventListener("input", () => {
+    if (noiseGain) noiseGain.gain.value = Number(els.noise.value);
+  });
+  els.noiseColor.addEventListener("change", applyNoiseFilter);
+
+  els.freq.addEventListener("input", () => {
+    if (toneOsc) toneOsc.frequency.setValueAtTime(Number(els.freq.value), ctx.currentTime);
+  });
+
+  // QSB modulation: toneGain üzerinde yumuşak rastlantısal envelope
+  function startQsbModulation() {
+    stopQsbModulation();
+
+    const depth = Number(els.qsbDepth.value);  // 0..0.95
+    const period = Number(els.qsbPeriod.value); // seconds/cycle
+    if (!toneGain || depth <= 0) return;
+
+    const stepMs = 60;          // envelope update step
+    const jitter = 0.25;        // randomness factor
+    let phase = 0;
+
+    qsbTimer = setInterval(() => {
+      if (!isPlaying || !toneGain || !ctx) return;
+
+      // base slow sine (0..1)
+      phase += (stepMs / 1000) * (2 * Math.PI / period);
+      const s = (Math.sin(phase) + 1) / 2;
+
+      // add random walk-ish wobble
+      const r = (Math.random() - 0.5) * jitter;
+
+      // QSB envelope (min..max)
+      const env = clamp01(s + r);
+
+      // target multiplier: 1 - depth .. 1
+      const mult = (1 - depth) + depth * env;
+
+      // burası “sadece ton açıkken” işe yarasın diye,
+      // biz bunu "baseGain * mult" olarak ayarlayacağız.
+      // baseGain'i mors sırasında set ediyoruz.
+      toneGain._qsbMult = mult;
+    }, stepMs);
+  }
+
+  function stopQsbModulation() {
+    if (qsbTimer) clearInterval(qsbTimer);
+    qsbTimer = null;
+  }
+
+  function clamp01(x){ return Math.max(0, Math.min(1, x)); }
+
+  function stopAll() {
+    isPlaying = false;
+    ledOn(false);
+
+    try { stopQsbModulation(); } catch {}
+    try { if (toneOsc) toneOsc.stop(); } catch {}
+    try { if (noiseNode) noiseNode.stop(); } catch {}
+
+    toneOsc = null; toneGain = null;
+    noiseNode = null; noiseGain = null; noiseFilter = null;
+    master = null;
+
+    try { if (ctx) ctx.close(); } catch {}
+    ctx = null;
+  }
+
+  els.btnStop.addEventListener("click", stopAll);
+
+  // Timing: dot = 1200/WPM ms standard
+  function getDotMs() {
+    return 1200 / Number(els.wpm.value);
+  }
+
+  function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+  // CW keying: click azaltmak için çok kısa ramp
+  function keyDown(durationMs, baseLevel) {
+    const c = ensureCtx();
+    const now = c.currentTime;
+
+    const vol = Number(els.vol.value);
+    const qsbMult = (toneGain && toneGain._qsbMult != null) ? toneGain._qsbMult : 1;
+    const target = vol * baseLevel * qsbMult;
+
+    const ramp = 0.006; // 6ms
+    toneGain.gain.cancelScheduledValues(now);
+    toneGain.gain.setValueAtTime(Math.max(0.00001, toneGain.gain.value), now);
+    toneGain.gain.linearRampToValueAtTime(target, now + ramp);
+    // release at end
+    toneGain.gain.setValueAtTime(target, now + (durationMs/1000) - ramp);
+    toneGain.gain.linearRampToValueAtTime(0.00001, now + durationMs/1000);
+
+    ledOn(true);
+    setTimeout(() => ledOn(false), Math.max(0, durationMs - 3));
+  }
+
+  async function playMorse() {
+    if (isPlaying) return;
+    convert();
+    if (!currentMorse) return;
+
+    startEngine();
+    isPlaying = true;
+
+    // QSB param değişmişse anında uygula
+    const qsbRestart = () => startQsbModulation();
+    els.qsbDepth.addEventListener("input", qsbRestart, { once: true });
+    els.qsbPeriod.addEventListener("input", qsbRestart, { once: true });
+
+    const dot = getDotMs();
+    const dash = dot * 3;
+
+    // Spacing rules:
+    // symbol gap = 1 dot
+    // letter gap = 3 dots (we'll handle by adding extra after space)
+    // word gap = 7 dots (handled by '/')
+    //
+    // currentMorse uses:
+    //   '.' '-' for symbols
+    //   ' ' for letter separation (since we join with spaces)
+    //   '/' for word separation
+    //
+    // We'll implement:
+    // after dot/dash: 1 dot silence
+    // if we meet ' ' (between letters): add 2 more dots (because we already did 1 dot after symbol)
+    // if we meet '/': add 6 more dots (word gap total 7 dots, minus the 1 we already had)
+    //
+    for (let i = 0; i < currentMorse.length && isPlaying; i++) {
+      const ch = currentMorse[i];
+
+      if (ch === '.') {
+        keyDown(dot, 1.0);
+        await sleep(dot);
+        await sleep(dot); // symbol gap
+      } else if (ch === '-') {
+        keyDown(dash, 1.0);
+        await sleep(dash);
+        await sleep(dot); // symbol gap
+      } else if (ch === ' ') {
+        // letter gap: total 3 dots; already have 1 dot after symbol -> +2 dots
+        await sleep(dot * 2);
+      } else if (ch === '/') {
+        // word gap: total 7 dots; already have 1 dot after symbol -> +6 dots
+        await sleep(dot * 6);
+      }
+    }
+
+    // bitiş
+    isPlaying = false;
+    ledOn(false);
+    // engine açık kalsın istersen kapatma — ama basitlik için kapatıyoruz:
+    stopAll();
+  }
+
+  els.btnPlay.addEventListener("click", playMorse);
+
+  // initial view
+  convert();
+})();
+</script>
+
+</body>
+</html>
